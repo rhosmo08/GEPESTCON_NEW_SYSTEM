@@ -3996,8 +3996,7 @@ Wed Sep 18 17:43:59 2019
             };
             $(function () {
                 $('#login-error').after('<div style="clear:both;margin-top:10px;padding:8px 10px;background:#eef6ff;border:1px solid #cfe3fb;border-radius:4px;font-size:13px;">' +
-                    'Log in with your <b>email</b> and password.<br><span class="text-muted">Only to look at the examples: old username and the checking password. Those are saved in this browser only. <a href="#" onclick="onlineReset();return false;">Start again</a></span></div>');
-                $('#login-username').attr('placeholder', 'Email');
+                    'Log in with your <b>username</b> and password.<br><span class="text-muted">Only to look at the examples: old username and the checking password. Those are saved in this browser only. <a href="#" onclick="onlineReset();return false;">Start again</a></span></div>');
             });
         }
 
@@ -4115,6 +4114,14 @@ Wed Sep 18 17:43:59 2019
         }
 
         // ----- login -----
+        // People type a username. Supabase wants something that looks like an email, so this private ending is added.
+        // ".internal" is reserved: such an address can never receive mail, so nobody can reset a password through it.
+        var CLOUD_ENDING = '@gepestcon.internal';
+        function cloudEmail(name) {
+            name = String(name).trim().toLowerCase();
+            return name.indexOf('@') > 0 ? name : name.replace(/\s+/g, '.') + CLOUD_ENDING;
+        }
+
         function cloudMay(sys) { return !!(_cloud && (sys === 'gpc' || sys === 'termite') && _cloud.me[sys + '_type']); }
 
         function cloudUser(sys) {
@@ -4122,19 +4129,21 @@ Wed Sep 18 17:43:59 2019
             return { id: m[sys + '_user_id'], username: m.username, firstname: m.firstname, lastname: m.lastname, position: m.position, type: m[sys + '_type'] };
         }
 
-        async function cloudLogin(email, pass, sys) {
+        async function cloudLogin(name, pass, sys) {
             if (sys !== 'gpc' && sys !== 'termite') throw new Error('Online, only Pest Control and Termite can be opened.');
             if (_cloud) {
                 if (cloudDirty() && !(await cloudSync())) throw new Error('The last changes are not saved yet. Please wait and try again.');
                 cloudClose();
             }
             var t, c, me;
-            try { t = await cloudHttp('POST', '/auth/v1/token?grant_type=password', { email: email, password: pass }); }
+            try { t = await cloudHttp('POST', '/auth/v1/token?grant_type=password', { email: cloudEmail(name), password: pass }); }
             catch (e) {
                 if (e.status === 429) throw new Error('Too many tries. Please wait a minute and try again.');
                 if (e.net) throw e;
-                if (e.code === 'email_not_confirmed') throw new Error('This email is not confirmed yet. In Supabase: Authentication > Users.');
-                throw new Error('Wrong email or password!');
+                if (e.code === 'email_not_confirmed') throw new Error('This login is not confirmed yet. In Supabase, make it again with Auto Confirm User.');
+                var no = new Error('Wrong username or password!');
+                no.wrong = true;
+                throw no;
             }
             c = { auth: cloudKeep(t), sys: {}, busy: null };
             try { me = await cloudRpc(c, 'gpsys_me'); }
@@ -4171,7 +4180,7 @@ Wed Sep 18 17:43:59 2019
 
         // Logout: save first, then leave. Returns true when the page may log out now.
         function cloudLeave() {
-            if (!_cloud) return true;
+            if (!_cloud) { cloudStatus(''); return true; }
             if (_cloudLeaving) return false;
             if (!cloudDirty()) { cloudClose(); return true; }
             _cloudLeaving = true;
@@ -4550,7 +4559,7 @@ Wed Sep 18 17:43:59 2019
 
         // ----- small sign at the bottom: saved or not -----
         function cloudStatus(s) {
-            var el = document.getElementById('cloud-status'), t = { ok: ['Saved online', '#3c763d'], saving: ['Saving...', '#8a6d3b'], off: ['NOT saved yet: no connection. Trying again...', '#c9302c'], ended: ['Login ended. Please log in again.', '#c9302c'] }[s];
+            var el = document.getElementById('cloud-status'), t = { ok: ['Saved online', '#3c763d'], saving: ['Saving...', '#8a6d3b'], off: ['NOT saved yet: no connection. Trying again...', '#c9302c'], ended: ['Login ended. Please log in again.', '#c9302c'], examples: ['EXAMPLES ONLY: saved in this browser, not online', '#8a6d3b'] }[s];
             if (!t) { if (el) el.remove(); return; }
             if (!el) {
                 el = document.createElement('div');
@@ -22843,6 +22852,7 @@ Wed Sep 18 17:43:59 2019
             }
 
             var completeLogin = function (userObj) {
+                if (ONLINE_COPY && !_cloud) cloudStatus('examples');
                 currentUser = {
                     id: userObj.id,
                     username: userObj.username,
@@ -22877,15 +22887,21 @@ Wed Sep 18 17:43:59 2019
             };
 
             if (errorEl) errorEl.innerHTML = '<span class="text-info">Signing in to ' + meta.subtitle + '...</span>';
-            if (ONLINE_COPY && username.indexOf('@') > 0) {          // online records in Supabase
+            if (ONLINE_COPY && !handleLogin.examples) {          // online records in Supabase
                 if (window._cloudLogin) return false;
                 window._cloudLogin = true;
-                cloudLogin(username, document.getElementById('login-password').value, currentSystem).then(function (u) {
+                var typed = document.getElementById('login-password').value;
+                cloudLogin(username, typed, currentSystem).then(function (u) {
                     document.getElementById('login-password').value = '';
                     completeLogin(u);
                 }).catch(function (err) {
-                    if (!err.net) console.warn(err.message);
-                    if (errorEl) errorEl.textContent = err.message;
+                    var no = function () { if (errorEl) errorEl.textContent = err.message; };
+                    if (!err.wrong && !err.net) return no();
+                    return onlineUnlock(typed.trim()).then(function (open) {      // the checking password: only the examples
+                        if (!open) return no();
+                        handleLogin.examples = true;
+                        try { handleLogin(); } finally { handleLogin.examples = false; }
+                    });
                 }).then(function () { window._cloudLogin = false; });
                 return false;
             }
